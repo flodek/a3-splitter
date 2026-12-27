@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import ImageTk, Image
-from splitter import render, split
+from splitter import preview, split
 
 
 def show_folder(folder):
@@ -30,11 +30,12 @@ class App:
         frame = ttk.Frame(root, padding=22)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="A3 Splitter", font=("Helvetica", 22, "bold")).pack(anchor="w")
-        ttk.Label(frame, text="One scanned sheet per PDF   •   Two A4 files per sheet   •   Works offline").pack(anchor="w")
+        ttk.Label(frame, text="All listed PDFs will be split. Each gets its own folder with 1.pdf, 2.pdf, 3.pdf…").pack(anchor="w")
         tools = ttk.Frame(frame)
         tools.pack(fill="x", pady=12)
         self.buttons = []
-        for title, action in [("Add PDFs…", self.add), ("Remove", self.remove),
+        for title, action in [("Add PDFs…", self.add), ("Add folder…", self.add_folder),
+                              ("Remove", self.remove),
                               ("Clear all", self.clear), ("Flip 180°", self.flip),
                               ("Flip all 180°", self.flip_all)]:
             button = ttk.Button(tools, text=title, command=action)
@@ -53,7 +54,7 @@ class App:
         self.listbox.bind("<<ListboxSelect>>", self.preview)
         footer = ttk.Frame(frame)
         footer.pack(fill="x", pady=(16, 0))
-        self.save = ttk.Button(footer, text="Split & save…", command=self.start)
+        self.save = ttk.Button(footer, text="Split all & save…", command=self.start)
         self.save.pack(side="right")
         self.status = ttk.Label(footer)
         self.status.pack(side="left")
@@ -71,18 +72,36 @@ class App:
             self.listbox.selection_set(index)
             self.listbox.see(index)
         state = "normal" if self.files else "disabled"
-        for button in self.buttons[1:] + [self.save]:
+        for button in self.buttons[2:] + [self.save]:
             button.config(state=state)
         n = len(self.files)
-        self.status.config(text=f"{n} selected for splitting   →   {2*n} A4 PDFs" if n else "Add one or more PDF files to begin.")
+        self.status.config(text=f"PDFs ready to split: {n}" if n else "Add one or more PDF files to begin.")
         self.preview()
 
     def add(self):
-        paths = filedialog.askopenfilenames(filetypes=[("PDF", "*.pdf *.PDF")])
+        paths = filedialog.askopenfilenames(title="Choose one or more PDFs",
+                                            filetypes=[("PDF", ("*.pdf", "*.PDF"))])
+        self.add_paths([Path(path) for path in paths])
+
+    def add_folder(self):
+        folder = filedialog.askdirectory(title="Add every PDF in this folder", mustexist=True)
+        if not folder:
+            return
+        try:
+            paths = sorted(p for p in Path(folder).iterdir()
+                           if p.suffix.lower() == ".pdf" and p.is_file())
+        except OSError as error:
+            messagebox.showerror("Cannot read folder", str(error))
+            return
+        if not paths:
+            messagebox.showinfo("No PDFs", "No PDFs found directly in this folder.")
+        self.add_paths(paths)
+
+    def add_paths(self, paths):
         if paths:
             for path in paths:
-                self.files.setdefault(Path(path), False)
-            self.refresh(list(self.files).index(Path(paths[0])))
+                self.files.setdefault(path, False)
+            self.refresh(list(self.files).index(paths[0]))
 
     def remove(self):
         i = self.selected()
@@ -119,7 +138,7 @@ class App:
             c.create_text(233, 319, text="Left page first   •   Right page second")
             return
         path = list(self.files)[self.selected()]
-        task = self.worker.submit(render, path, 440, self.files[path])
+        task = self.worker.submit(preview, path, self.files[path])
 
         def draw():
             if token != self.request:
@@ -130,52 +149,64 @@ class App:
             if task.exception():
                 c.create_text(233, 162, width=390, text=str(task.exception()))
                 return
-            image = task.result()
+            image, pages = task.result()
             image.thumbnail((440, 300))
             self.photo = ImageTk.PhotoImage(image)
             c.create_image(233, 156, image=self.photo)
             c.create_line(233, 6, 233, 306, fill="#cf4a21", width=2, dash=(5, 3))
-            c.create_text(233, 320, text="Check that the text is upright. Use Flip if needed.")
+            c.create_text(233, 320, text=f"Page 1 of {pages}   •   {2*pages} A4 files   •   Flip applies to all pages")
         draw()
 
     def start(self):
-        folder = filedialog.askdirectory(title="Save all A4 PDFs in this folder", mustexist=True)
+        folder = filedialog.askdirectory(title="Create one folder per PDF here", mustexist=True)
         if not folder:
             return
-        folder = Path(folder)
+        self.run_batch(Path(folder))
+
+    def run_batch(self, folder, open_result=show_folder):
         self.busy = True
         for button in self.buttons + [self.save, self.listbox]:
             button.config(state="disabled")
         jobs = iter(self.files.items())
         errors = []
         count = 0
+        saved = 0
 
         def advance():
             nonlocal count
             if count == len(self.files):
                 self.busy = False
                 self.listbox.config(state="normal")
-                self.buttons[0].config(state="normal")
+                for button in self.buttons[:2]:
+                    button.config(state="normal")
                 self.refresh(self.selected())
-                saved = 2 * (count - len(errors))
-                self.status.config(text=f"Saved {saved} PDFs   •   {len(errors)} skipped")
+                self.status.config(text=f"Saved {saved} A4 files   •   {len(errors)} source PDFs skipped")
                 if errors:
                     messagebox.showwarning("Skipped files", "\n".join(errors[:10]) +
                                            (f"\n… and {len(errors)-10} more" if len(errors)>10 else ""))
                 if saved:
-                    show_folder(folder)
+                    open_result(folder)
                 return
             path, flipped = next(jobs)
             count += 1
-            self.status.config(text=f"Splitting {count} of {len(self.files)}…")
-            task = self.worker.submit(split, path, folder, flipped)
+            progress = ""
+
+            def report(page, total):
+                nonlocal progress
+                progress = f"   •   Page {page} of {total}"
+
+            task = self.worker.submit(split, path, folder, flipped, report)
 
             def poll():
+                nonlocal saved
                 if not task.done():
+                    self.status.config(text=f"PDF {count} of {len(self.files)}{progress}")
                     self.root.after(75, poll)
                     return
                 if task.exception():
                     errors.append(f"{path.name} — {task.exception()}")
+                else:
+                    saved += len(task.result())
                 advance()
             poll()
         advance()
@@ -189,12 +220,18 @@ if __name__ == "__main__":
             from tempfile import TemporaryDirectory
             with TemporaryDirectory() as folder:
                 path = Path(folder) / "sheet.pdf"
-                Image.new("RGB", (420, 297), "white").save(path)
-                app.files[path] = False
-                app.refresh()
-                root.update()
-                app.worker.submit(split, path, Path(folder)).result()
-                root.update()
+                sheet = Image.new("RGB", (420, 297), "white")
+                sheet.save(path, save_all=True, append_images=[sheet])
+                other = Path(folder) / "other.pdf"
+                sheet.save(other)
+                app.add_paths([path, other])
+                app.run_batch(Path(folder), open_result=lambda _: None)
+                while app.busy:
+                    root.update()
+                for source, count in [(path, 4), (other, 2)]:
+                    assert {p.name for p in source.with_suffix("").iterdir()} == {
+                        f"{i}.pdf" for i in range(1, count + 1)}
+                app.worker.shutdown()
             Path(sys.argv[-1]).write_text("ok")
         finally:
             root.destroy()

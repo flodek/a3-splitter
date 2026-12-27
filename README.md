@@ -1,15 +1,15 @@
 # A3 Splitter
 
-Turn a single scanned A3 sheet into two portrait A4 PDFs. All processing happens on your computer.
+Split every scanned A3 page in one or more PDFs into two portrait A4 files. All processing happens on your computer.
 
 ## Quick start
 
 1. Download the ZIP for your computer from [Releases](https://github.com/flodek/a3-splitter/releases). Choose Windows x64, Mac with Apple silicon, or Intel Mac. Extract it and open **A3 Splitter**. The builds are unsigned and not notarized. Windows or macOS may display a warning or block launch.
-2. Click **Add PDFs…** and select one or more files. Each PDF should contain one scanned sheet with two pages side by side.
-3. Select each filename to check the preview. The dashed line marks the cut. Portrait sheets turn clockwise automatically. If the text is upside down, use **Flip 180°** or **Flip all 180°**. The app does not recognize text.
-4. Click **Split & save…** and choose a folder. The app processes every listed file and opens that folder.
+2. Click **Add PDFs…** to select multiple files (Ctrl on Windows, Command on Mac). You can add more in separate visits or use **Add folder…** to load all PDFs directly inside a folder.
+3. Highlight a filename to preview its first sheet. The dashed line marks the cut. Portrait sheets turn clockwise automatically. **Flip 180°** turns every page of the highlighted PDF. **Flip all 180°** turns every listed PDF. The app does not recognize text.
+4. Click **Split all & save…** and choose a destination. The app processes every listed file and opens that destination.
 
-For example, exam.pdf becomes exam_1.pdf (left) and exam_2.pdf (right). Existing files are preserved. Repeated names get a number such as exam (2)_1.pdf. A problem with one file does not stop the rest.
+For example, a two-page exam.pdf creates an exam folder with 1.pdf (first left), 2.pdf (first right), 3.pdf (second left), and 4.pdf (second right). Each input starts at 1.pdf in its own folder. Existing folders are preserved by adding a suffix such as exam (2). If a page fails, the whole source PDF is skipped and the batch continues.
 
 ## Scan requirements
 

@@ -1,56 +1,61 @@
-"""Split the displayed sheet into two independent, flattened A4 scans."""
+"""Split each scanned sheet into two independent, flattened A4 PDFs."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PIL import Image, ImageOps
+from PIL import ImageOps
 import pypdfium2 as pdfium
 
 
-def render(path, width, flipped=False):
-    with pdfium.PdfDocument(str(path)) as doc:
-        if len(doc) != 1:
-            raise ValueError("Choose a PDF with exactly one page.")
-        page = doc[0]
+def render(doc, index, width, flipped):
+    page = doc[index]
+    try:
         w, h = page.get_size()
         if min(w, h) <= 0 or not 1.30 <= max(w, h) / min(w, h) <= 1.53:
-            raise ValueError("Expected an A3-shaped sheet. Check the scan dimensions.")
+            raise ValueError(f"Page {index + 1} does not have A3 proportions.")
         angle = (90 if h > w else 0) + (180 if flipped else 0)
         bitmap = page.render(scale=width / max(w, h), rotation=angle)
         try:
             return bitmap.to_pil().convert("RGB")
         finally:
             bitmap.close()
+    finally:
+        page.close()
 
 
-def split(path, folder, flipped=False):
-    # Rendering removes the opposite half entirely, even in a PDF editor.
-    sheet = render(path, 4960, flipped)
+def preview(path, flipped=False):
+    with pdfium.PdfDocument(str(path)) as doc:
+        return render(doc, 0, 440, flipped), len(doc)
+
+
+def save_sheet(sheet, folder, index):
     w, h = sheet.size
     target = (2480, 3508)
     dpi = (target[0] * 25.4 / 210, target[1] * 25.4 / 297)
-    with TemporaryDirectory(dir=folder) as temp:
-        parts = []
-        for i, (left, right) in enumerate(((0, w // 2), (w // 2, w))):
-            half = sheet.crop((left, 0, right, h))
-            page = ImageOps.pad(half, target, color="white")
-            part = Path(temp) / f"{i}.pdf"
-            page.save(part, dpi=dpi, quality=96, subsampling=0)
-            parts.append(part)
+    for side, (left, right) in enumerate(((0, w // 2), (w // 2, w)), start=1):
+        with sheet.crop((left, 0, right, h)) as half:
+            with ImageOps.pad(half, target, color="white") as page:
+                page.save(folder / f"{2 * index + side}.pdf", dpi=dpi,
+                          quality=96, subsampling=0)
 
+
+def split(path, folder, flipped=False, progress=None):
+    # Stage a whole document before making its numbered pages visible.
+    with TemporaryDirectory(dir=folder) as temp:
+        with pdfium.PdfDocument(str(path)) as doc:
+            count = len(doc)
+            if not count:
+                raise ValueError("This PDF has no pages.")
+            for index in range(count):
+                if progress:
+                    progress(index + 1, count)
+                with render(doc, index, 4960, flipped) as sheet:
+                    save_sheet(sheet, Path(temp), index)
+
+        stem = path.stem.rstrip(" .") or "Scans"
+        output = folder / stem
         number = 1
-        while True:
-            suffix = "" if number == 1 else f" ({number})"
-            outputs = [folder / f"{path.stem}{suffix}_{i}.pdf" for i in (1, 2)]
-            created = []
-            try:
-                for source, dest in zip(parts, outputs):
-                    with dest.open("xb") as stream:
-                        created.append(dest)
-                        stream.write(source.read_bytes())
-                return outputs
-            except OSError as error:
-                for dest in created:
-                    dest.unlink()
-                if not isinstance(error, FileExistsError):
-                    raise
-                number += 1
+        while output.exists() or output.is_symlink():
+            number += 1
+            output = folder / f"{stem} ({number})"
+        Path(temp).rename(output)
+        return [output / f"{i}.pdf" for i in range(1, count * 2 + 1)]

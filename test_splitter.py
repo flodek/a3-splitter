@@ -4,7 +4,7 @@ import unittest
 
 from PIL import Image, ImageDraw
 import pypdfium2 as pdfium
-from splitter import split, render
+from splitter import split, preview
 
 
 class SplitTests(unittest.TestCase):
@@ -33,11 +33,12 @@ class SplitTests(unittest.TestCase):
 
     def test_batch_and_collision(self):
         self.sheet.save(self.path)
-        existing = self.folder / "Arkusz Łódź_2.pdf"
+        self.path.with_suffix("").mkdir()
+        existing = self.path.with_suffix("") / "2.pdf"
         existing.write_bytes(b"keep")
         pair = split(self.path, self.folder)
         self.assertEqual(existing.read_bytes(), b"keep")
-        self.assertEqual(pair[0].name, "Arkusz Łódź (2)_1.pdf")
+        self.assertEqual(pair[0], self.folder / "Arkusz Łódź (2)" / "1.pdf")
         self.check_pair(pair)
         portrait = self.folder / "portrait.pdf"
         self.sheet.rotate(-90, expand=True).save(portrait)
@@ -51,10 +52,23 @@ class SplitTests(unittest.TestCase):
             doc.save(str(rotated))
         self.check_pair(split(rotated, self.folder))
 
-    def test_multipage_and_bad_file(self):
-        self.sheet.save(self.path, save_all=True, append_images=[self.sheet])
-        with self.assertRaisesRegex(ValueError, "exactly one"):
-            render(self.path, 440)
+    def test_multipage(self):
+        second = self.sheet.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        self.sheet.save(self.path, save_all=True, append_images=[second])
+        self.assertEqual(preview(self.path)[1], 2)
+        files = split(self.path, self.folder)
+        self.assertEqual([p.name for p in files], ["1.pdf", "2.pdf", "3.pdf", "4.pdf"])
+        self.check_pair(files[:2])
+        self.check_pair(files[3:1:-1])
+
+    def test_invalid_second_page_leaves_no_partial_output(self):
+        square = Image.new("RGB", (100, 100))
+        self.sheet.save(self.path, save_all=True, append_images=[square])
+        with self.assertRaisesRegex(ValueError, "Page 2"):
+            split(self.path, self.folder)
+        self.assertEqual(list(self.folder.iterdir()), [self.path])
+
+    def test_bad_file(self):
         self.path.write_bytes(b"broken")
         with self.assertRaises(pdfium.PdfiumError):
             split(self.path, self.folder)
