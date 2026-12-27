@@ -1,0 +1,70 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: Windows-x64
+          - os: macos-15
+            target: macOS-Apple-Silicon
+          - os: macos-15-intel
+            target: macOS-Intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt "pyinstaller>=6.15,<7"
+      - run: python -m unittest -v
+      - run: python build.py
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = "dist/A3 Splitter.exe"
+          $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test smoke.txt' -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or !(Test-Path smoke.txt)) { throw "Smoke test failed" }
+          Compress-Archive -Path $exe,LICENSE,README.md -DestinationPath A3-Splitter-Windows-x64.zip
+      - if: runner.os == 'macOS'
+        run: |
+          "dist/A3 Splitter.app/Contents/MacOS/A3 Splitter" --smoke-test "$PWD/smoke.txt"
+          test -f smoke.txt
+          cp README.md LICENSE dist/
+          mkdir package
+          mv "dist/A3 Splitter.app" dist/README.md dist/LICENSE package/
+          ditto -c -k --sequesterRsrc package "A3-Splitter-${{ matrix.target }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: A3-Splitter-*.zip
+          if-no-files-found: error
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: packages
+      - working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat ../VERSION)
+          sha256sum *.zip > SHA256SUMS.txt
+          gh release create "v$version" --target "$GITHUB_SHA" --title "A3 Splitter $version" --notes "Unzip the download for your computer and open A3 Splitter. Builds are unsigned. See README for details." *.zip SHA256SUMS.txt
