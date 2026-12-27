@@ -11,6 +11,14 @@ Split every scanned A3 page in one or more PDFs into two portrait A4 files. All 
 
 For example, a two-page exam.pdf creates an exam folder with 1.pdf (first left), 2.pdf (first right), 3.pdf (second left), and 4.pdf (second right). Each input starts at 1.pdf in its own folder. Existing folders are preserved by adding a suffix such as exam (2). If a page fails, the whole source PDF is skipped and the batch continues.
 
+## Split & Merge
+
+Select **Split & Merge** to create one multi-page PDF per input. For example, exam.pdf becomes exam_A4.pdf. Existing files are preserved. No individual page files are left behind.
+
+Number the halves left to right after rotation. The first sheet gives pages 1 and 2, the second gives 3 and 4, and so on. Enter those numbers in the desired reading order. For example, `2,3,4,1` puts the first left half last. For a 12-page booklet you can enter `2,3,4,1,6,7,10,11,12,9,8,5`.
+
+The same order applies independently to each source. Include each page exactly once. Files with a different page count are skipped and reported. Leave the field blank for normal order with any page count. The app remembers the last successful merge order on this computer when you reopen it and select **Split & Merge**. To reset it, click **Use 1, 2, 3…** and complete a merge.
+
 ## Scan requirements
 
 ![A3 layout with two upright A4 pages](A3split.png)

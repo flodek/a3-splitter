@@ -7,7 +7,24 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import ImageTk, Image
-from splitter import preview, split
+from splitter import parse_order, preview, split
+
+
+def settings_path():
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA", Path.home()))
+    else:
+        base = Path.home() / "Library" / "Application Support"
+    return base / "A3 Splitter" / "merge-order.txt"
+
+
+def load_order(path):
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+        parse_order(text)
+        return text
+    except (OSError, ValueError):
+        return ""
 
 
 def show_folder(folder):
@@ -18,8 +35,11 @@ def show_folder(folder):
 
 
 class App:
-    def __init__(self, root):
+    def __init__(self, root, settings=None):
         self.root = root
+        self.settings = settings or settings_path()
+        self.merge = tk.BooleanVar(root, False)
+        self.order = tk.StringVar(root, load_order(self.settings))
         # PDFium calls must be serialized, including preview requests.
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.files = {}
@@ -30,7 +50,23 @@ class App:
         frame = ttk.Frame(root, padding=22)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="A3 Splitter", font=("Helvetica", 22, "bold")).pack(anchor="w")
-        ttk.Label(frame, text="All listed PDFs will be split. Each gets its own folder with 1.pdf, 2.pdf, 3.pdf…").pack(anchor="w")
+        modes = ttk.Frame(frame)
+        modes.pack(fill="x", pady=(8, 0))
+        self.options = []
+        for value, label in [(False, "Split — separate A4 files"), (True, "Split & Merge — one PDF per source")]:
+            radio = ttk.Radiobutton(modes, text=label, variable=self.merge,
+                                    value=value, command=self.update_mode)
+            radio.pack(side="left", padx=(0, 20))
+            self.options.append(radio)
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=6)
+        ttk.Label(row, text="Merge order").pack(side="left")
+        self.entry = ttk.Entry(row, textvariable=self.order)
+        self.entry.pack(side="left", fill="x", expand=True, padx=8)
+        self.reset = ttk.Button(row, text="Use 1, 2, 3…", command=lambda: self.order.set(""))
+        self.reset.pack(side="right")
+        self.options.extend([self.entry, self.reset])
+        ttk.Label(frame, text="Enter each A4 page once (e.g. 2, 3, 4, 1). Leave blank for left then right on every sheet.").pack(anchor="w")
         tools = ttk.Frame(frame)
         tools.pack(fill="x", pady=12)
         self.buttons = []
@@ -58,7 +94,13 @@ class App:
         self.save.pack(side="right")
         self.status = ttk.Label(footer)
         self.status.pack(side="left")
+        self.update_mode()
         self.refresh()
+
+    def update_mode(self):
+        for widget in (self.entry, self.reset):
+            widget.config(state="normal" if self.merge.get() else "disabled")
+        self.save.config(text="Split & Merge…" if self.merge.get() else "Split all & save…")
 
     def selected(self):
         return next(iter(self.listbox.curselection()), 0)
@@ -154,18 +196,27 @@ class App:
             self.photo = ImageTk.PhotoImage(image)
             c.create_image(233, 156, image=self.photo)
             c.create_line(233, 6, 233, 306, fill="#cf4a21", width=2, dash=(5, 3))
-            c.create_text(233, 320, text=f"Page 1 of {pages}   •   {2*pages} A4 files   •   Flip applies to all pages")
+            c.create_text(233, 320, text=f"Page 1 of {pages}   •   {2*pages} A4 pages   •   Flip applies to all pages")
         draw()
 
     def start(self):
-        folder = filedialog.askdirectory(title="Create one folder per PDF here", mustexist=True)
+        if self.merge.get():
+            try:
+                parse_order(self.order.get())
+            except ValueError as error:
+                messagebox.showerror("Check merge order", str(error))
+                self.entry.focus_set()
+                return
+        title = "Save merged PDFs here" if self.merge.get() else "Create one folder per PDF here"
+        folder = filedialog.askdirectory(title=title, mustexist=True)
         if not folder:
             return
         self.run_batch(Path(folder))
 
     def run_batch(self, folder, open_result=show_folder):
         self.busy = True
-        for button in self.buttons + [self.save, self.listbox]:
+        order = self.order.get().strip() if self.merge.get() else None
+        for button in self.buttons + self.options + [self.save, self.listbox]:
             button.config(state="disabled")
         jobs = iter(self.files.items())
         errors = []
@@ -177,9 +228,16 @@ class App:
             if count == len(self.files):
                 self.busy = False
                 self.listbox.config(state="normal")
-                for button in self.buttons[:2]:
+                for button in self.buttons[:2] + self.options:
                     button.config(state="normal")
+                self.update_mode()
                 self.refresh(self.selected())
+                if saved and order is not None:
+                    try:
+                        self.settings.parent.mkdir(parents=True, exist_ok=True)
+                        self.settings.write_text(order, encoding="utf-8")
+                    except OSError as error:
+                        messagebox.showwarning("PDFs saved", f"Could not remember the order: {error}")
                 self.status.config(text=f"Saved {saved} A4 files   •   {len(errors)} source PDFs skipped")
                 if errors:
                     messagebox.showwarning("Skipped files", "\n".join(errors[:10]) +
@@ -195,7 +253,7 @@ class App:
                 nonlocal progress
                 progress = f"   •   Page {page} of {total}"
 
-            task = self.worker.submit(split, path, folder, flipped, report)
+            task = self.worker.submit(split, path, folder, flipped, report, order)
 
             def poll():
                 nonlocal saved
@@ -231,6 +289,17 @@ if __name__ == "__main__":
                 for source, count in [(path, 4), (other, 2)]:
                     assert {p.name for p in source.with_suffix("").iterdir()} == {
                         f"{i}.pdf" for i in range(1, count + 1)}
+                app.settings = Path(folder) / "test-settings.txt"
+                app.clear()
+                app.add_paths([path])
+                app.merge.set(True)
+                app.update_mode()
+                app.order.set("2,3,4,1")
+                app.run_batch(Path(folder), open_result=lambda _: None)
+                while app.busy:
+                    root.update()
+                assert (Path(folder) / "sheet_A4.pdf").is_file()
+                assert load_order(app.settings) == "2,3,4,1"
                 app.worker.shutdown()
             Path(sys.argv[-1]).write_text("ok")
         finally:

@@ -4,7 +4,7 @@ import unittest
 
 from PIL import Image, ImageDraw
 import pypdfium2 as pdfium
-from splitter import split, preview
+from splitter import split, preview, parse_order
 
 
 class SplitTests(unittest.TestCase):
@@ -72,4 +72,31 @@ class SplitTests(unittest.TestCase):
         self.path.write_bytes(b"broken")
         with self.assertRaises(pdfium.PdfiumError):
             split(self.path, self.folder)
+        self.assertEqual(list(self.folder.iterdir()), [self.path])
+
+    def test_merge_order_and_repeat(self):
+        second = Image.new("RGB", self.sheet.size, "yellow")
+        ImageDraw.Draw(second).rectangle((0, 0, 419, 593), fill="lime")
+        self.sheet.save(self.path, save_all=True, append_images=[second])
+        colors = [(255, 0, 0), (0, 0, 255), (0, 255, 0), (255, 255, 0)]
+        for order, expected in [("2, 3, 4, 1", [1, 2, 3, 0]), ("", [0, 1, 2, 3])]:
+            output, = split(self.path, self.folder, merge_order=order)
+            with pdfium.PdfDocument(str(output)) as doc:
+                self.assertEqual(len(doc), 4)
+                for i, index in enumerate(expected):
+                    page = doc[i]
+                    self.assertAlmostEqual(page.get_width() * 25.4 / 72, 210, places=2)
+                    pixel = page.render(scale=0.25).to_pil().convert("RGB").getpixel((70, 30))
+                    for actual, wanted in zip(pixel, colors[index]):
+                        self.assertAlmostEqual(actual, wanted, delta=10)
+        self.assertEqual(output.name, f"{self.path.stem}_A4 (2).pdf")
+        self.assertEqual(len(list(self.folder.iterdir())), 3)
+
+    def test_order_validation(self):
+        for order in ["0,1", "1,1", "1,3", "1,2,", "A,B"]:
+            with self.assertRaises(ValueError):
+                parse_order(order)
+        self.sheet.save(self.path)
+        with self.assertRaisesRegex(ValueError, "Expected 2"):
+            split(self.path, self.folder, merge_order="2,3,4,1")
         self.assertEqual(list(self.folder.iterdir()), [self.path])
